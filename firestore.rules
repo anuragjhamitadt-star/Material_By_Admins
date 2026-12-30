@@ -1,0 +1,266 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isPrimaryAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'anuragkumarmit@gmail.com';
+    }
+    function isAdmin() {
+      return isPrimaryAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+    function isOptionalInt(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalWebUrl(data, key, maxLen) {
+      return isOptionalString(data, key, maxLen) &&
+        (!(key in data) || data[key] == '' || data[key].matches('(?i)^https?://[^/].*'));
+    }
+    function isShortStringAt(list, i) {
+      return list.size() <= i || (list[i] is string && list[i].size() <= 80);
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'addedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'role', 'addedByUid', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role == 'admin' &&
+        data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminProfile(data) {
+      return data.keys().hasAll(['order', 'name', 'role', 'branch', 'year', 'bio', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'order', 'name', 'role', 'branch', 'year', 'bio',
+          'publicEmail', 'contactHandle', 'linkedinUrl', 'githubUrl', 'photoData',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.order is int && data.order >= 1 && data.order <= 5 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 100 &&
+        data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 100 &&
+        data.year is string && data.year.size() >= 1 && data.year.size() <= 40 &&
+        data.bio is string && data.bio.size() >= 1 && data.bio.size() <= 600 &&
+        isOptionalString(data, 'publicEmail', 160) &&
+        (!('publicEmail' in data) || data.publicEmail == '' || data.publicEmail.matches('^[^@?& ]+@[^@?& ]+$')) &&
+        isOptionalString(data, 'contactHandle', 120) &&
+        isOptionalWebUrl(data, 'linkedinUrl', 240) &&
+        isOptionalWebUrl(data, 'githubUrl', 240) &&
+        isOptionalString(data, 'photoData', 200000) &&
+        (!('photoData' in data) || data.photoData == '' || data.photoData.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')) &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll([
+          'name', 'code', 'credits', 'semester', 'specializations',
+          'description', 'resourceCount', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'code', 'credits', 'semester', 'specializations',
+          'description', 'resourceCount', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 24 &&
+        data.code.matches('^[a-zA-Z0-9_\\- ]+$') &&
+        (data.credits is int || data.credits is float) && data.credits >= 0.5 && data.credits <= 12 &&
+        data.semester is int && data.semester >= 1 && data.semester <= 8 &&
+        data.specializations is list && data.specializations.size() <= 5 &&
+        isShortStringAt(data.specializations, 0) && isShortStringAt(data.specializations, 1) &&
+        isShortStringAt(data.specializations, 2) && isShortStringAt(data.specializations, 3) &&
+        isShortStringAt(data.specializations, 4) &&
+        data.description is string && data.description.size() <= 400 &&
+        data.resourceCount is int && data.resourceCount >= 0 && data.resourceCount <= 10000 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidResource(data, subjectId) {
+      return data.keys().hasAll([
+          'subjectId', 'category', 'kind', 'title', 'description',
+          'uploadedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'subjectId', 'category', 'kind', 'title', 'description',
+          'year', 'examType', 'unit', 'fileName', 'fileSizeBytes',
+          'pageCount', 'chunkCount', 'externalUrl', 'youtubeId',
+          'authorLabel', 'isSample', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.subjectId is string && data.subjectId == subjectId &&
+        data.category in ['notes', 'syllabus', 'pyqs', 'admin_materials'] &&
+        data.kind in ['pdf', 'youtube', 'link'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.description is string && data.description.size() <= 500 &&
+        isOptionalString(data, 'year', 20) &&
+        isOptionalString(data, 'examType', 40) &&
+        isOptionalString(data, 'unit', 60) &&
+        isOptionalString(data, 'fileName', 180) &&
+        isOptionalInt(data, 'fileSizeBytes', 0, 20000000) &&
+        isOptionalInt(data, 'pageCount', 0, 2000) &&
+        isOptionalInt(data, 'chunkCount', 0, 60) &&
+        isOptionalWebUrl(data, 'externalUrl', 500) &&
+        (!( 'youtubeId' in data ) || (
+          data.youtubeId is string && data.youtubeId.size() <= 32 && data.youtubeId.matches('^[a-zA-Z0-9_\\-]*$')
+        )) &&
+        isOptionalString(data, 'authorLabel', 100) &&
+        (!('isSample' in data) || data.isSample is bool) &&
+        data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFileChunk(data) {
+      return data.keys().hasAll(['index', 'data', 'sizeBytes', 'uploadedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['index', 'data', 'sizeBytes', 'uploadedByUid', 'createdAt']) &&
+        data.index is int && data.index >= 0 && data.index <= 60 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 600000 &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 500000 &&
+        data.uploadedByUid is string && data.uploadedByUid == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSiteConfig(data) {
+      return data.keys().hasAll(['initialized', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['initialized', 'academicTerm', 'updatedByUid', 'updatedAt']) &&
+        data.initialized is bool &&
+        isOptionalString(data, 'academicTerm', 60) &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- Authorized Admin UIDs (PII/RBAC protected) ----
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isPrimaryAdmin() &&
+        isValidAdminRole(incoming()) &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isPrimaryAdmin() &&
+        isValidAdminRole(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role']) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().addedByUid == existing().addedByUid &&
+        incoming().email == existing().email;
+      allow delete: if isValidId(uid) && isPrimaryAdmin() && uid != request.auth.uid;
+    }
+
+    // ---- Public About Admins Directory (5 Admin Profiles) ----
+    match /adminProfiles/{profileId} {
+      allow get: if isValidId(profileId);
+      allow list: if true;
+      allow create: if isValidId(profileId) && profileId.matches('^admin-[1-5]$') && isAdmin() &&
+        isValidAdminProfile(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(profileId) && profileId.matches('^admin-[1-5]$') && isAdmin() &&
+        isValidAdminProfile(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'name', 'role', 'branch', 'year', 'bio',
+          'publicEmail', 'contactHandle', 'linkedinUrl', 'githubUrl', 'photoData',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(profileId) && isAdmin();
+    }
+
+    // ---- Subjects (Semester 1 - 8 Folders) ----
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId);
+      allow list: if true;
+      allow create: if isValidId(subjectId) && isAdmin() &&
+        isValidSubject(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(subjectId) && isAdmin() &&
+        isValidSubject(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'credits', 'semester', 'specializations',
+            'description', 'resourceCount', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(subjectId) && isAdmin();
+
+      // ---- Resources (Notes, Syllabus, PYQs, Materials by Admins) ----
+      match /resources/{resourceId} {
+        allow get: if isValidId(subjectId) && isValidId(resourceId);
+        allow list: if isValidId(subjectId);
+        allow create: if isValidId(subjectId) && isValidId(resourceId) && isAdmin() &&
+          isValidResource(incoming(), subjectId) &&
+          incoming().uploadedByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/subjects/$(subjectId));
+        allow update: if isValidId(subjectId) && isValidId(resourceId) && isAdmin() &&
+          isValidResource(incoming(), subjectId) &&
+          incoming().subjectId == existing().subjectId &&
+          incoming().uploadedByUid == existing().uploadedByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'kind', 'title', 'description', 'year', 'examType',
+            'unit', 'fileName', 'fileSizeBytes', 'pageCount', 'chunkCount',
+            'externalUrl', 'youtubeId', 'authorLabel', 'isSample', 'updatedAt'
+          ]);
+        allow delete: if isValidId(subjectId) && isValidId(resourceId) && isAdmin();
+
+        // ---- Uploaded PDF Binary Chunks ----
+        match /chunks/{chunkId} {
+          allow get: if isValidId(subjectId) && isValidId(resourceId) && isValidId(chunkId);
+          allow list: if isValidId(subjectId) && isValidId(resourceId);
+          allow create: if isValidId(subjectId) && isValidId(resourceId) && isValidId(chunkId) && isAdmin() &&
+            isValidFileChunk(incoming()) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/subjects/$(subjectId)/resources/$(resourceId));
+          allow update: if false;
+          allow delete: if isValidId(subjectId) && isValidId(resourceId) && isValidId(chunkId) && isAdmin();
+        }
+      }
+    }
+
+    // ---- Site Metadata ----
+    match /siteMeta/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isValidId(docId) && isAdmin() &&
+        isValidSiteConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && isAdmin() &&
+        isValidSiteConfig(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['initialized', 'academicTerm', 'updatedByUid', 'updatedAt']) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
